@@ -187,9 +187,10 @@ function extractRepostajeWithGemini($tipo, $binary, $mimeType = 'image/jpeg', PD
                 . "Responde ÚNICAMENTE con un JSON válido con esta estructura: "
                 . "{\"km_odometro\": number_or_null, \"confianza\": \"alta\"|\"media\"|\"baja\"}";
     } else {
-        $prompt = "Analiza esta fotografía que puede ser una FACTURA/TICKET de combustible o una foto del MARCADOR DE UN SURTIDOR de gasolina/diésel. "
+        $prompt = "Analiza esta fotografía (puede estar rotada 90° o 180°) que puede ser una FACTURA/TICKET de combustible o una foto del MARCADOR DE UN SURTIDOR de gasolina/diésel. "
                 . "Extrae los datos del repostaje con precisión numérica (verifica que litros * precio_litro ≈ importe_total; si el precio en el surtidor está en céntimos/peniques por litro como 212.9 o 99.9, conviértelo a euros/unidad dividiendo entre 100, ej. 2.129 o 0.999). "
-                . "Si es una factura o ticket, extrae también los datos de la estación de servicio emisora (NO los datos del cliente). "
+                . "MUY IMPORTANTE: ignora importes de preautorización o predeterminados ('Predeterm', 'Importe preautorizado', 'Diferencia') y NO uses 'Total sin IVA' ni 'Base imponible' como importe_total (el importe_total es siempre el total con IVA / 'Importe' / 'Importe suministrado' / 'Total factura'). "
+                . "Si es una factura o ticket, extrae también los datos de la estación de servicio emisora en la cabecera (NO los datos del bloque 'CLIENTE'). "
                 . "Responde ÚNICAMENTE con un JSON válido (sin markdown) con esta estructura exacta: "
                 . "{\"tipo_origen\": \"factura\"|\"surtidor\", "
                 . "\"fecha\": \"YYYY-MM-DD\"_or_null, "

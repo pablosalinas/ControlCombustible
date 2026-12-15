@@ -2847,6 +2847,7 @@ function findBestFuelTriplet(candidates, hintImporte, priceCandidates = null) {
                 if (diff <= tol && (p < 1.05 ? imp > l * 0.5 : imp > l)) {
                     let score = 100 - diff * 100;
                     if (hintImporte && Math.abs(imp - hintImporte) < 0.05) score += 80;
+                    if (Math.abs(imp - 100) < 0.01 && (!hintImporte || Math.abs(hintImporte - 100) >= 0.05)) score -= 45;
                     if (String(p).includes('.') && p.toFixed(3) === String(p)) score += 10;
                     if (score > bestScore) {
                         bestScore = score;
@@ -2861,48 +2862,71 @@ function findBestFuelTriplet(candidates, hintImporte, priceCandidates = null) {
 
 function extractStationFromText(text) {
     const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    // Limitar búsqueda al bloque del emisor (antes de CLIENTE solo si CLIENTE está en su propia línea, o antes de ARTICULO/PRODUCTO)
-    let stopIdx = lines.findIndex(l => /^CLIENTE\b/i.test(l) || /\b(ARTICULO|PRODUCTO|CANTIDAD)\b/i.test(l));
+    // Limitar búsqueda al bloque del emisor (antes de CLIENTE o tabla de productos)
+    let stopIdx = lines.findIndex(l => /^CLIENTE\b/i.test(l) || /\b(ARTICULO|PRODUCTO|CANTIDAD|DESCRIPCI[ÓO]N)\b/i.test(l));
     const headerLines = stopIdx > 0 ? lines.slice(0, stopIdx) : lines.slice(0, 18);
 
     let nombre = '';
-    const brandRe = /\b(E\.?[ \t]*S\.?[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|ESTACI[ÓO]N[ \t]+DE[ \t]+SERVICIO[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|REPSOL|CEPSA|BP|GALP|SHELL|PLENOIL|BALLENOIL|PETROPRIX|MOEVE|AVIA|ALCAMPO|CARREFOUR|BONAREA|Q8|TAMOIL)/i;
-    for (const l of headerLines) {
+    const brandRe = /\b(E\.?[ \t]*S\.?[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|ESTACI[ÓO]N[ \t]+DE[ \t]+SERVICIO[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|JPG\s*PETROL|CRED\s*SAN\s*GINES|COOP\.?\s*COSECHEROS(?:\s+DE\s+MORATALLA)?|SOMARES(?:\s*,?\s*S\.?L\.?)?|REPSOL|CEPSA|BP|GALP|SHELL|PLENOIL|BALLENOIL|PETROPRIX|MOEVE|AVIA|ALCAMPO|CARREFOUR|BONAREA|Q8|TAMOIL)/i;
+    for (let i = 0; i < headerLines.length; i++) {
+        const l = headerLines[i];
         const m = l.match(brandRe);
         if (m) {
             nombre = m[1].replace(/\s+/g, ' ').trim();
+            if (/^COOP\.?\s*COSECHEROS$/i.test(nombre) && i + 1 < headerLines.length && /^DE\s+MORATALLA$/i.test(headerLines[i + 1])) {
+                nombre = `${nombre} ${headerLines[i + 1].trim()}`;
+            }
             // Si la línea tiene columnas (Emisor | Cliente), cortar si aparece el nombre del cliente
             nombre = nombre.replace(/\s+Inv\.?Des\.?.*$/i, '').trim();
             break;
         }
     }
     if (!nombre) {
-        const candidateLine = headerLines.find(l =>
+        const idx = headerLines.findIndex(l =>
             l.length >= 4 &&
             /[A-Za-zÁÉÍÓÚÑáéíóúñ]{4,}/.test(l) &&
             !/^(FACTURA|NUM\.|N\.?\s*\d+|FECHA|EMISOR|PAG|ALBARAN|SOLRED)/i.test(l) &&
             !/^\d+$/.test(l)
         );
-        if (candidateLine) nombre = candidateLine;
+        if (idx >= 0) {
+            nombre = headerLines[idx];
+            if (idx + 1 < headerLines.length && /^DE\s+[A-ZÁÉÍÓÚÑ]{3,}/i.test(headerLines[idx + 1])) {
+                nombre = `${nombre} ${headerLines[idx + 1].trim()}`;
+            }
+        }
     }
 
     const headerBlock = headerLines.join('\n');
+    let cif = '';
     const cifMatch = headerBlock.match(/\b([A-Z]\-?\d{8}|[A-Z]\d{7}[A-Z])\b/);
-    const cif = cifMatch ? cifMatch[1].replace('-', '') : '';
+    if (cifMatch) {
+        cif = cifMatch[1].replace('-', '');
+    } else {
+        const cifLabelMatch = headerBlock.match(/\b(?:C\.?I\.?F\.?|N\.?I\.?F\.?)\s*[:.]?\s*([A-Z]?\d{8}[A-Z]?)\b/i);
+        if (cifLabelMatch) cif = cifLabelMatch[1].toUpperCase();
+    }
 
-    const dirLine = headerLines.find(l => /\b(CTRA|CARRETERA|AVDA|AVENIDA|C\/|CALLE|POLIGONO|POL\.|KM\.?)\b/i.test(l)) || '';
+    const dirLine = headerLines.find(l =>
+        /\b(CTRA|CARRETERA|AVDA|AVENIDA|C\/|CALLE|POLIGONO|POL|KM)\b/i.test(l) ||
+        (/^[A-ZÁÉÍÓÚÑ\s\.]+,\s*\d+[A-Z]?$/i.test(l) && !/^(FACTURA|SIMPL)/i.test(l))
+    ) || '';
     const direccion = dirLine.replace(/\s+\d{5}\s+.*$/, '').trim();
 
     let localidad = '';
     for (const l of headerLines) {
-        const cpMatch = l.match(/\b(\d{5})[ \t]+([A-ZÁÉÍÓÚÑ]+(?:[ \t]+[A-ZÁÉÍÓÚÑ]+)?)/i);
-        if (cpMatch) {
-            localidad = `${cpMatch[1]} ${cpMatch[2].trim()}`;
+        const cpFirst = l.match(/(?:CP\s*[:.]?\s*)?\b(\d{5})[ \t]+([A-ZÁÉÍÓÚÑ]+(?:[ \t]+[A-ZÁÉÍÓÚÑ]+)?)/i);
+        if (cpFirst) {
+            localidad = `${cpFirst[1]} ${cpFirst[2].trim()}`;
+            break;
+        }
+        const cpAfter = l.match(/\b([A-ZÁÉÍÓÚÑ]{3,}(?:[ \t]+[A-ZÁÉÍÓÚÑ]+)?)[ \t]+(\d{5})\b/i);
+        if (cpAfter && !/^(FACTURA|TURNO|PEDIDO|COMERCIO|TERMINAL)/i.test(cpAfter[1])) {
+            localidad = `${cpAfter[2]} ${cpAfter[1].trim()}`;
             break;
         }
     }
     if (!localidad) {
-        const locLine = headerLines.find(l => /\b(TOTANA|MURCIA|LORCA|CARAVACA|MORATALLA)\b/i.test(l));
+        const locLine = headerLines.find(l => /\b(TOTANA|MURCIA|LORCA|CARAVACA|MORATALLA|EL\s+PALMAR)\b/i.test(l));
         if (locLine) localidad = locLine.trim();
     }
 
@@ -2919,7 +2943,8 @@ function extractStationFromText(text) {
 function parseFuelInvoiceText(text) {
     const normText = String(text || '')
         .replace(/(\d)\s*([,\.'’])\s*(\d)/g, '$1$2$3')
-        .replace(/(\d)['’](\d)/g, '$1.$2');
+        .replace(/(\d)['’](\d)/g, '$1.$2')
+        .replace(/(\d+[,\.]\d{2,3})[€$£S](?=\s|$)/g, '$1');
     const lines = normText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 
     // 1. Fecha (priorizar año 4 dígitos y línea FECHA, evitar VENCIMIENTO)
@@ -2928,16 +2953,16 @@ function parseFuelInvoiceText(text) {
     const date4Regex = /(\d{2})\s*[\/\-\.]\s*(\d{2})\s*[\/\-\.]\s*(20\d{2})/;
     const date2Regex = /(\d{2})\s*[\/\-\.]\s*(\d{2})\s*[\/\-\.]\s*(\d{2})\b/;
     const dateRegex = date4Regex;
-    const dm = (fechaLine && fechaLine.match(date4Regex)) || text.match(date4Regex) || (fechaLine && fechaLine.match(date2Regex)) || text.match(date2Regex);
+    const dm = (fechaLine && fechaLine.match(date4Regex)) || normText.match(date4Regex) || (fechaLine && fechaLine.match(date2Regex)) || normText.match(date2Regex);
     if (dm) {
         const yyyy = dm[3].length === 2 ? `20${dm[3]}` : dm[3];
         fecha = `${yyyy}-${dm[2]}-${dm[1]}`;
     }
 
-    // 2. Importe Total por palabra clave (evitando BASE, TOTAL SIN IVA, PREDETERM, PREAUTORIZ, DIFERENCIA)
+    // 2. Importe Total por palabra clave (evitando BASE, TOTAL SIN IVA, PREDETERM, PREAUTORIZ, DIFERENCIA, ENTREGADO, CAMBIO)
     let hintImporte = null;
-    const excludeAmtRe = /\b(PREAUTORIZ|PREDETERM|DIFERENCIA|BASE|SIN\s*IVA|S\/IVA|CUOTA|ESTATALES)\b/i;
-    const totalKeyRe = /\b(IMPORTE\s*SUMINISTRADO|TOTAL\s*EUROS|TOTAL\s*FACTURA|TOTAL\s*A?\s*PAGAR|IMPORTE\s*TOTAL|TOTAL\s*COBRADO|IMPORTE\s*PAGADO|IMPORTE\s*CONFIRMADO|TOTAL\s*TICKET|TOTAL)\b/i;
+    const excludeAmtRe = /\b(PREAUTORIZ|PREDETERM|DIFERENCIA|BASE|SIN\s*IVA|S\/IVA|CUOTA|ESTATALES|ENTREGADO|CAMBIO)\b/i;
+    const totalKeyRe = /\b(IMPORTE\s*SUMINISTRADO|TOTAL\s*EUROS|TOTAL\s*FACTURA|TOTAL\s*A?\s*PAGAR|IMPORTE\s*TOTAL|TOTAL\s*COBRADO|IMPORTE\s*PAGADO|IMPORTE\s*CONFIRMADO|TOTAL\s*TICKET|TOTAL)\b|^IMPORTE\b/i;
     const payKeyRe = /\b(PAGO\s*CON\s*TARJETA|EFECTIVO|CONTADO)\b/i;
     for (let i = 0; i < lines.length; i++) {
         const l = lines[i];
@@ -2967,7 +2992,7 @@ function parseFuelInvoiceText(text) {
     }
 
     // 3. Recoger números candidatos excluyendo líneas fiscales/ruido
-    const ignoredLineRe = /\b(BASE|IMPONIBLE|TOTAL\s*SIN\s*IVA|SIN\s*IVA|IVA\s*\d|CUOTA|ESTATALES|AUTONOMIC|IMPUESTO|EUX1000|TURNO|TELF|TELEFONO|N\.?I\.?F|C\.?I\.?F|KM\.?\s*\d|REGISTRO|TOMO|FOLIO|HOJA|PREAUTORIZ|PREDETERM|DIFERENCIA|OPERACI[ÓO]N|CONCESI[ÓO]N|TERMINAL|NUM\.?\s*TICKET|NUM\.?\s*AUT|DOCUMENTO|HORA|COMERCIO|PEDIDO)\b/i;
+    const ignoredLineRe = /\b(BASE|IMPONIBLE|TOTAL\s*SIN\s*IVA|SIN\s*IVA|IVA\s*\d|CUOTA|ESTATALES|AUTONOMIC|IMPUESTO|EUX1000|TURNO|TELF|TELEFONO|N\.?I\.?F|C\.?I\.?F|KM\.?\s*\d|REGISTRO|TOMO|FOLIO|HOJA|PREAUTORIZ|PREDETERM|DIFERENCIA|OPERACI[ÓO]N|CONCESI[ÓO]N|TERMINAL|NUM\.?\s*TICKET|NUM\.?\s*AUT|DOCUMENTO|HORA|COMERCIO|PEDIDO|ENTREGADO|CAMBIO)\b/i;
     const hardIgnoreRe = /\b(PREAUTORIZ|PREDETERM|DIFERENCIA|N\.?I\.?F|C\.?I\.?F|SIN\s*IVA)\b/i;
     const candidateNums = [];
     const priceCandidates = [];
@@ -3007,7 +3032,7 @@ function parseFuelInvoiceText(text) {
             }
         }
         if (!/(SURT|POL|N\.|CP|HORA|FECHA)/i.test(l)) {
-            const cleaned = l.replace(dateRegex, ' ').replace(/(\d{1,4}[,\.]\d{1,3})/g, ' ');
+            const cleaned = l.replace(dateRegex, ' ').replace(/\b\d{1,2}\/\d\b/g, ' ').replace(/(\d{1,4}[,\.]\d{1,3})/g, ' ');
             for (const m of cleaned.matchAll(/\b(\d{1,3})\b/g)) {
                 const val = parseFloat(m[1]);
                 if (!isNaN(val) && val >= 2 && val <= 500) candidateNums.push(val);
@@ -3205,7 +3230,7 @@ async function createAndSelectDetectedStation() {
     }
 }
 
-async function preprocessImageForOcr(file) {
+async function preprocessImageForOcr(file, rotateDeg = 0) {
     try {
         const url = URL.createObjectURL(file);
         const img = await new Promise((resolve, reject) => {
@@ -3219,12 +3244,19 @@ async function preprocessImageForOcr(file) {
         const scale = Math.min(1.5, maxDim / Math.max(img.width || 1, img.height || 1));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
+        const swap = rotateDeg === 90 || rotateDeg === 270;
         const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
+        canvas.width = swap ? h : w;
+        canvas.height = swap ? w : h;
         const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const imgData = ctx.getImageData(0, 0, w, h);
+        if (rotateDeg) {
+            ctx.translate(canvas.width / 2, canvas.height / 2);
+            ctx.rotate((rotateDeg * Math.PI) / 180);
+            ctx.drawImage(img, -w / 2, -h / 2, w, h);
+        } else {
+            ctx.drawImage(img, 0, 0, w, h);
+        }
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const d = imgData.data;
         // Escala de grises + aumento de contraste para tipografía matricial / térmica
         for (let i = 0; i < d.length; i += 4) {
@@ -3622,11 +3654,36 @@ async function runFuelOcrOnFile(file, modo) {
     if (!extracted) {
         engineLabel = 'OCR';
         const lang = modo === 'surtidor' ? 'eng' : 'spa';
-        const ocrInput = await preprocessImageForOcr(file);
-        const result = await Tesseract.recognize(ocrInput, lang);
-        const text = result.data.text || '';
-        ocrConf = Number(result.data.confidence || 0);
-        extracted = (modo === 'surtidor') ? parsePumpDisplayText(text) : parseFuelInvoiceText(text);
+        const isGoodResult = (ext) => {
+            if (!ext) return false;
+            const l = Number(ext.litros || 0), p = Number(ext.precio_litro || 0), t = Number(ext.importe_total || 0);
+            if (!(l > 0 && p > 0 && t > 0)) return false;
+            const diff = Math.abs(l * p - t);
+            const tol = Math.max(0.05, t * 0.005);
+            return diff <= tol && (modo === 'surtidor' || !!ext.fecha);
+        };
+        const runOcrPass = async (deg) => {
+            const ocrInput = await preprocessImageForOcr(file, deg);
+            const result = await Tesseract.recognize(ocrInput, lang);
+            const txt = result.data.text || '';
+            const conf = Number(result.data.confidence || 0);
+            const ext = (modo === 'surtidor') ? parsePumpDisplayText(txt) : parseFuelInvoiceText(txt);
+            return { text: txt, conf, ext };
+        };
+
+        let best = await runOcrPass(0);
+        if (modo !== 'surtidor' && !isGoodResult(best.ext)) {
+            for (const deg of [90, 270]) {
+                const attempt = await runOcrPass(deg);
+                if (isGoodResult(attempt.ext) || (!isGoodResult(best.ext) && attempt.conf > best.conf + 5)) {
+                    best = attempt;
+                    if (isGoodResult(best.ext)) break;
+                }
+            }
+        }
+        const text = best.text;
+        ocrConf = best.conf;
+        extracted = best.ext;
         const tplData = await tryApplyMatchingOcrTemplate(file, modo === 'surtidor' ? 'surtidor' : 'factura', text);
         if (tplData) {
             usedTemplate = true;

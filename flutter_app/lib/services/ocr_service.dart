@@ -75,11 +75,13 @@ class OcrService {
 
     try {
       final RecognizedText recognized = await recognizer.processImage(inputImage);
-      final String rawText = recognized.text;
-      // Normalizar espacios alrededor de comas/puntos decimales (ej. "35. 31" -> "35.31") y apóstrofos
+      final String reconstructed = _reconstructLogicalText(recognized);
+      final String rawText = reconstructed.isNotEmpty ? reconstructed : recognized.text;
+      // Normalizar espacios alrededor de comas/puntos decimales (ej. "35. 31" -> "35.31"), apóstrofos y marcas de agua al final (ej. "80.00S" -> "80.00")
       final String text = rawText
           .replaceAllMapped(RegExp(r"(\d)\s*([,\.'’])\s*(\d)"), (m) => '${m.group(1)}${m.group(2)}${m.group(3)}')
-          .replaceAllMapped(RegExp(r"(\d)['’](\d)"), (m) => '${m.group(1)}.${m.group(2)}');
+          .replaceAllMapped(RegExp(r"(\d)['’](\d)"), (m) => '${m.group(1)}.${m.group(2)}')
+          .replaceAllMapped(RegExp(r'(\d+[,\.]\d{2,3})[€$£S](?=\s|$)'), (m) => m.group(1)!);
 
       // 1. Extraer Fecha (priorizando años de 4 dígitos 20xx y línea FECHA, evitando VENCIMIENTO)
       String? detectedDate;
@@ -118,12 +120,12 @@ class OcrService {
       double? hintImporte;
       final numReg = RegExp(r'(\d{1,4}[,\.]\d{1,3})');
       final totalKeyRe = RegExp(
-        r'\b(IMPORTE\s*SUMINISTRADO|TOTAL\s*EUROS|TOTAL\s*FACTURA|TOTAL\s*A?\s*PAGAR|IMPORTE\s*TOTAL|TOTAL\s*COBRADO|IMPORTE\s*CONFIRMADO|TOTAL\s*TICKET|TOTAL)\b',
+        r'\b(IMPORTE\s*SUMINISTRADO|TOTAL\s*EUROS|TOTAL\s*FACTURA|TOTAL\s*A?\s*PAGAR|IMPORTE\s*TOTAL|TOTAL\s*COBRADO|IMPORTE\s*PAGADO|IMPORTE\s*CONFIRMADO|TOTAL\s*TICKET|TOTAL)\b|^IMPORTE\b',
         caseSensitive: false,
       );
       final payKeyRe = RegExp(r'\b(PAGO\s*CON\s*TARJETA|EFECTIVO|CONTADO)\b', caseSensitive: false);
       final excludeAmtRe = RegExp(
-        r'\b(PREAUTORIZ|PREDETERM|DIFERENCIA|BASE|SIN\s*IVA|S\/IVA|CUOTA|ESTATALES)\b',
+        r'\b(PREAUTORIZ|PREDETERM|DIFERENCIA|BASE|SIN\s*IVA|S\/IVA|CUOTA|ESTATALES|ENTREGADO|CAMBIO)\b',
         caseSensitive: false,
       );
 
@@ -162,7 +164,7 @@ class OcrService {
 
       // 3. Extraer números decimales (y enteros de cantidad si no son metadatos), filtrando líneas fiscales/ruido
       final ignoredRe = RegExp(
-        r'\b(BASE\s*IMPONIBLE|TOTAL\s*SIN\s*IVA|SIN\s*IVA|CUOTA\s*IVA|IVA\s*\d|ESTATALES|AUTONOMIC|IMPUESTO|EUX1000|TURNO|TELF|N\.?I\.?F|C\.?I\.?F|KM\.?\s*\d|PREAUTORIZ|PREDETERM|DIFERENCIA|OPERACI[ÓO]N|CONCESI[ÓO]N|TERMINAL|NUM\.?\s*TICKET|NUM\.?\s*AUT|DOCUMENTO|HORA|COMERCIO|PEDIDO)\b',
+        r'\b(BASE\s*IMPONIBLE|TOTAL\s*SIN\s*IVA|SIN\s*IVA|CUOTA\s*IVA|IVA\s*\d|ESTATALES|AUTONOMIC|IMPUESTO|EUX1000|TURNO|TELF|N\.?I\.?F|C\.?I\.?F|KM\.?\s*\d|PREAUTORIZ|PREDETERM|DIFERENCIA|OPERACI[ÓO]N|CONCESI[ÓO]N|TERMINAL|NUM\.?\s*TICKET|NUM\.?\s*AUT|DOCUMENTO|HORA|COMERCIO|PEDIDO|ENTREGADO|CAMBIO)\b',
         caseSensitive: false,
       );
       final hardIgnoreRe = RegExp(r'\b(PREAUTORIZ|PREDETERM|DIFERENCIA|N\.?I\.?F|C\.?I\.?F|SIN\s*IVA)\b', caseSensitive: false);
@@ -204,7 +206,7 @@ class OcrService {
           }
           // También aceptar enteros 2..500 como posibles litros si no es fecha/código postal/surtidor
           if (applyFilter && !RegExp(r'(SURT|POL|N\.|CP|HORA|FECHA)', caseSensitive: false).hasMatch(line)) {
-            final cleanedLine = line.replaceAll(dateReg, ' ').replaceAll(numReg, ' ');
+            final cleanedLine = line.replaceAll(dateReg, ' ').replaceAll(RegExp(r'\b\d{1,2}\/\d\b'), ' ').replaceAll(numReg, ' ');
             for (final m in RegExp(r'\b(\d{1,3})\b').allMatches(cleanedLine)) {
               final val = double.tryParse(m.group(1) ?? '');
               if (val != null && val >= 2 && val <= 500) {
@@ -236,6 +238,9 @@ class OcrService {
                 double score = 100 - diff * 100;
                 if (hintImporte != null && (imp - hintImporte).abs() < 0.05) {
                   score += 80;
+                }
+                if ((imp - 100.0).abs() < 0.01 && (hintImporte == null || (hintImporte - 100.0).abs() >= 0.05)) {
+                  score -= 45;
                 }
                 if (score > bestScore) {
                   bestScore = score;
@@ -340,6 +345,77 @@ class OcrService {
     }
   }
 
+  /// Reconstruye las líneas lógicas del ticket usando boundingBox para unir columnas
+  /// separadas (ej. etiqueta a la izquierda y valor a la derecha) y soportar tickets rotados 90°/270°.
+  String _reconstructLogicalText(RecognizedText recognized) {
+    final lines = <TextLine>[];
+    for (final block in recognized.blocks) {
+      for (final line in block.lines) {
+        if (line.text.trim().isNotEmpty) {
+          lines.add(line);
+        }
+      }
+    }
+    if (lines.isEmpty) return '';
+
+    int verticalCount = 0;
+    double angleSum = 0;
+    int angleCount = 0;
+    double thicknessSum = 0;
+
+    for (final l in lines) {
+      final r = l.boundingBox;
+      if (r.height > r.width * 1.35) verticalCount++;
+      if (l.angle != null) {
+        angleSum += l.angle!;
+        angleCount++;
+      }
+      thicknessSum += (r.height < r.width ? r.height : r.width);
+    }
+
+    final double avgThickness = (thicknessSum / lines.length).clamp(8.0, 80.0);
+    final double rowTol = avgThickness * 0.65;
+    final bool isVertical = verticalCount > lines.length * 0.4;
+    final double avgAngle = angleCount > 0 ? angleSum / angleCount : 0.0;
+
+    // 0: normal, 1: rotado ~90° antihorario (texto de abajo a arriba), 2: rotado ~90° horario
+    int mode = 0;
+    if (isVertical || avgAngle.abs() > 45) {
+      mode = avgAngle > 45 ? 2 : 1;
+    }
+
+    // Proyectar cada línea en (rowCoord, colCoord) según la orientación detectada
+    final items = lines.map((l) {
+      final c = l.boundingBox.center;
+      if (mode == 1) {
+        // Rotado 90° antihorario: las filas avanzan de izquierda a derecha (dx), columnas de abajo a arriba (-dy)
+        return (row: c.dx, col: -c.dy, text: l.text.trim());
+      } else if (mode == 2) {
+        // Rotado 90° horario: las filas avanzan de derecha a izquierda (-dx), columnas de arriba a abajo (dy)
+        return (row: -c.dx, col: c.dy, text: l.text.trim());
+      }
+      return (row: c.dy, col: c.dx, text: l.text.trim());
+    }).toList();
+
+    items.sort((a, b) => a.row.compareTo(b.row));
+
+    final List<List<({double row, double col, String text})>> groupedRows = [];
+    for (final item in items) {
+      if (groupedRows.isEmpty || (item.row - groupedRows.last.first.row).abs() > rowTol) {
+        groupedRows.add([item]);
+      } else {
+        groupedRows.last.add(item);
+      }
+    }
+
+    final buffer = StringBuffer();
+    for (final row in groupedRows) {
+      row.sort((a, b) => a.col.compareTo(b.col));
+      buffer.writeln(row.map((e) => e.text).join('   '));
+    }
+    return buffer.toString().trim();
+  }
+
   DetectedStation? _extractStationFromText(String text) {
     final rawLines = text
         .split(RegExp(r'\r?\n'))
@@ -351,7 +427,7 @@ class OcrService {
     int stopIdx = rawLines.indexWhere(
       (l) =>
           RegExp(r'^CLIENTE\b', caseSensitive: false).hasMatch(l) ||
-          RegExp(r'\b(ARTICULO|PRODUCTO|CANTIDAD)\b', caseSensitive: false).hasMatch(l),
+          RegExp(r'\b(ARTICULO|PRODUCTO|CANTIDAD|DESCRIPCI[ÓO]N)\b', caseSensitive: false).hasMatch(l),
     );
     final headerLines = stopIdx > 0
         ? rawLines.sublist(0, stopIdx)
@@ -359,37 +435,57 @@ class OcrService {
 
     String nombre = '';
     final brandRe = RegExp(
-      r'\b(E\.?[ \t]*S\.?[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|ESTACI[ÓO]N[ \t]+DE[ \t]+SERVICIO[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|REPSOL|CEPSA|BP|GALP|SHELL|PLENOIL|BALLENOIL|PETROPRIX|MOEVE|AVIA|ALCAMPO|CARREFOUR|BONAREA|Q8|TAMOIL)',
+      r'\b(E\.?[ \t]*S\.?[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|ESTACI[ÓO]N[ \t]+DE[ \t]+SERVICIO[ \t]+[A-ZÁÉÍÓÚÑ0-9\.\,\- \t]{3,45}|JPG\s*PETROL|CRED\s*SAN\s*GINES|COOP\.?\s*COSECHEROS(?:\s+DE\s+MORATALLA)?|SOMARES(?:\s*,?\s*S\.?L\.?)?|REPSOL|CEPSA|BP|GALP|SHELL|PLENOIL|BALLENOIL|PETROPRIX|MOEVE|AVIA|ALCAMPO|CARREFOUR|BONAREA|Q8|TAMOIL)',
       caseSensitive: false,
     );
 
-    for (final l in headerLines) {
+    for (int i = 0; i < headerLines.length; i++) {
+      final l = headerLines[i];
       final m = brandRe.firstMatch(l);
       if (m != null) {
         nombre = (m.group(1) ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (RegExp(r'^COOP\.?\s*COSECHEROS$', caseSensitive: false).hasMatch(nombre) &&
+            i + 1 < headerLines.length &&
+            RegExp(r'^DE\s+MORATALLA$', caseSensitive: false).hasMatch(headerLines[i + 1])) {
+          nombre = '$nombre ${headerLines[i + 1].trim()}';
+        }
         nombre = nombre.replaceAll(RegExp(r'\s+Inv\.?Des\.?.*$', caseSensitive: false), '').trim();
         break;
       }
     }
     if (nombre.isEmpty) {
-      for (final l in headerLines) {
+      for (int i = 0; i < headerLines.length; i++) {
+        final l = headerLines[i];
         if (l.length >= 4 &&
-            RegExp(r'[A-Za-zÁÉÍÓÚÑáéíóúñ]{3,}').hasMatch(l) &&
+            RegExp(r'[A-Za-zÁÉÍÓÚÑáéíóúñ]{4,}').hasMatch(l) &&
             !RegExp(r'^(FACTURA|NUM\.|N\.?\s*\d+|FECHA|EMISOR|PAG|ALBARAN|SOLRED)$', caseSensitive: false).hasMatch(l) &&
             !RegExp(r'^\d+$').hasMatch(l)) {
           nombre = l;
+          if (i + 1 < headerLines.length && RegExp(r'^DE\s+[A-ZÁÉÍÓÚÑ]{3,}', caseSensitive: false).hasMatch(headerLines[i + 1])) {
+            nombre = '$nombre ${headerLines[i + 1].trim()}';
+          }
           break;
         }
       }
     }
 
     final headerBlock = headerLines.join('\n');
+    String cif = '';
     final cifMatch = RegExp(r'\b([A-Z]\-?\d{8}|[A-Z]\d{7}[A-Z])\b').firstMatch(headerBlock);
-    final cif = cifMatch != null ? (cifMatch.group(1) ?? '').replaceAll('-', '') : '';
+    if (cifMatch != null) {
+      cif = (cifMatch.group(1) ?? '').replaceAll('-', '');
+    } else {
+      final cifLabelMatch = RegExp(r'\b(?:C\.?I\.?F\.?|N\.?I\.?F\.?)\s*[:.]?\s*([A-Z]?\d{8}[A-Z]?)\b', caseSensitive: false).firstMatch(headerBlock);
+      if (cifLabelMatch != null) {
+        cif = (cifLabelMatch.group(1) ?? '').toUpperCase();
+      }
+    }
 
     String direccion = '';
     for (final l in headerLines) {
-      if (RegExp(r'\b(CTRA|CARRETERA|AVDA|AVENIDA|C\/|CALLE|POLIGONO|POL\.|KM\.?)\b', caseSensitive: false).hasMatch(l)) {
+      if (RegExp(r'\b(CTRA|CARRETERA|AVDA|AVENIDA|C\/|CALLE|POLIGONO|POL|KM)\b', caseSensitive: false).hasMatch(l) ||
+          (RegExp(r'^[A-ZÁÉÍÓÚÑ\s\.]+,\s*\d+[A-Z]?$', caseSensitive: false).hasMatch(l) &&
+              !RegExp(r'^(FACTURA|SIMPL)', caseSensitive: false).hasMatch(l))) {
         direccion = l.replaceAll(RegExp(r'\s+\d{5}\s+.*$'), '').trim();
         break;
       }
@@ -397,15 +493,20 @@ class OcrService {
 
     String localidad = '';
     for (final l in headerLines) {
-      final cpMatch = RegExp(r'\b(\d{5})[ \t]+([A-ZÁÉÍÓÚÑ]+(?:[ \t]+[A-ZÁÉÍÓÚÑ]+)?)', caseSensitive: false).firstMatch(l);
+      final cpMatch = RegExp(r'(?:CP\s*[:.]?\s*)?\b(\d{5})[ \t]+([A-ZÁÉÍÓÚÑ]+(?:[ \t]+[A-ZÁÉÍÓÚÑ]+)?)', caseSensitive: false).firstMatch(l);
       if (cpMatch != null) {
         localidad = '${cpMatch.group(1)} ${(cpMatch.group(2) ?? '').trim()}';
+        break;
+      }
+      final cpAfter = RegExp(r'\b([A-ZÁÉÍÓÚÑ]{3,}(?:[ \t]+[A-ZÁÉÍÓÚÑ]+)?)[ \t]+(\d{5})\b', caseSensitive: false).firstMatch(l);
+      if (cpAfter != null && !RegExp(r'^(FACTURA|TURNO|PEDIDO|COMERCIO|TERMINAL)', caseSensitive: false).hasMatch(cpAfter.group(1)!)) {
+        localidad = '${cpAfter.group(2)} ${(cpAfter.group(1) ?? '').trim()}';
         break;
       }
     }
     if (localidad.isEmpty) {
       for (final l in headerLines) {
-        if (RegExp(r'\b(TOTANA|MURCIA|LORCA|CARAVACA|MORATALLA)\b', caseSensitive: false).hasMatch(l)) {
+        if (RegExp(r'\b(TOTANA|MURCIA|LORCA|CARAVACA|MORATALLA|EL\s+PALMAR)\b', caseSensitive: false).hasMatch(l)) {
           localidad = l.trim();
           break;
         }
