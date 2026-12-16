@@ -850,6 +850,7 @@
                     </button>
                 </div>
             </div>
+            <div id="duplicate-repostajes-alert" style="display:none; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:10px; padding:0.75rem 1rem; margin-bottom:0.85rem;"></div>
             <div class="table-responsive auto-hide-mobile" id="repostajes-table-wrap">
                 <table id="repostajes-table">
                     <thead>
@@ -1133,6 +1134,26 @@
                 <p style="margin:0.35rem 0 0;">• <b>Novedades (con testigo rojo):</b> muestra las mejoras del último año; el testigo numérico indica cuántas hay sin leer.<br>
                 • <b>PDF:</b> genera informes imprimibles o enviables por correo según los filtros activos (ámbito, vehículo, fechas y remolque).</p>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL REVISIÓN DE REPOSTAJES DUPLICADOS (MISMA FECHA Y VEHÍCULO) -->
+<div class="modal-backdrop" id="duplicate-repostajes-modal" onclick="if(event.target===this) closeDuplicateRepostajesModal()">
+    <div class="modal-content" style="max-width:820px; max-height:92vh; overflow-y:auto;">
+        <div class="card-header" style="margin-bottom:0.75rem;">
+            <div class="card-title"><i class="fa-solid fa-triangle-exclamation" style="color:#d97706;"></i> Posibles repostajes duplicados (misma fecha y vehículo)</div>
+            <button class="btn btn-outline" style="padding:0.35rem 0.65rem;" onclick="closeDuplicateRepostajesModal()"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <p style="font-size:0.84rem; color:var(--muted); margin-bottom:0.9rem;">
+            Se han detectado varios repostajes activos para el mismo vehículo en la misma fecha. Revisa los datos para decidir si son correctos (por ejemplo, dos repostajes en un viaje) o si alguno es un duplicado/huérfano que conviene desactivar (<code>activo = 0</code>).
+        </p>
+        <div id="duplicate-repostajes-body" style="display:flex; flex-direction:column; gap:0.9rem;"></div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.6rem; margin-top:1rem; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:0.85rem;">
+            <button type="button" class="btn btn-danger" id="btn-deactivate-selected-dups" onclick="deactivateSelectedDuplicates()">
+                <i class="fa-solid fa-ban"></i> Desactivar seleccionados
+            </button>
+            <button type="button" class="btn btn-outline" onclick="closeDuplicateRepostajesModal()">Cerrar</button>
         </div>
     </div>
 </div>
@@ -2343,6 +2364,7 @@ async function loadDashboard() {
     renderChart();
     renderTareasTable();
     updateTasksAlertBadge();
+    updateDuplicateRepostajesAlert();
 }
 
 let forceCardsView = false;
@@ -2375,7 +2397,15 @@ function renderTable() {
                ((r.aditivos || []).some(a => ((a.nombre || '') + ' ' + (a.marca || '')).toLowerCase().includes(q)));
     });
 
+    const dupInfo = getDuplicateRepostajeGroups(false);
+    const dupKeySet = new Set(dupInfo.unverified.map(g => g.key));
+
     filtered.forEach(r => {
+        const rowDupKey = `${r.vehiculo_id}|${String(r.fecha || '').slice(0, 10)}`;
+        const isDupRow = dupKeySet.has(rowDupKey);
+        const dupBadge = isDupRow
+            ? `<br><button type="button" class="badge" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; cursor:pointer; margin-top:0.2rem; font-size:0.68rem;" onclick="openDuplicateRepostajesModal('${escapeHtml(rowDupKey)}')" title="Hay más de un repostaje en esta fecha para este vehículo. Haz clic para revisar."><i class="fa-solid fa-triangle-exclamation"></i> Misma fecha</button>`
+            : '';
         const aditBadges = (r.aditivos || []).map(a => {
             const desf = Number(a.desfase || 0);
             const desfStr = Math.abs(desf) < 1e-6 ? 'Exacto' : `${desf > 0 ? '+' : ''}${fmtNum(desf, 4)} ${a.unidad}`;
@@ -2385,7 +2415,7 @@ function renderTable() {
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td style="font-weight:600;">${fmtDate(r.fecha)}</td>
+            <td style="font-weight:600;">${fmtDate(r.fecha)}${dupBadge}</td>
             <td><span class="badge badge-teal">${r.vehiculo_nombre || 'Vehículo'}</span></td>
             <td>${fmtNum(r.litros, 2)}</td>
             <td>${fmtNum(r.precio_litro, 3)} €${r.es_pesetas ? `<br><small style="color:var(--muted);">${fmtNum(r.precio_litro_pesetas, 1)} pts</small>` : ''}</td>
@@ -2416,6 +2446,7 @@ function renderTable() {
                 <div>
                     <strong style="font-size:0.92rem;">${fmtDate(r.fecha)}</strong>
                     <span class="badge badge-teal" style="margin-left:0.35rem;">${r.vehiculo_nombre || 'Vehículo'}</span>
+                    ${isDupRow ? `<button type="button" class="badge" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; cursor:pointer; margin-left:0.25rem;" onclick="openDuplicateRepostajesModal('${escapeHtml(rowDupKey)}')"><i class="fa-solid fa-triangle-exclamation"></i> Misma fecha</button>` : ''}
                     ${Number(r.con_remolque) === 1 ? '<span class="badge" style="background:#fef3c7; color:#92400e; margin-left:0.25rem;">🚐 Remolque</span>' : ''}
                 </div>
                 <div style="font-weight:800; font-size:1.05rem; color:var(--primary-dark);">${fmtNum(r.importe_total, 2)} €${r.es_pesetas ? ` <small style="font-weight:500; color:var(--muted);">(${fmtNum(r.importe_total_pesetas, 0)} pts)</small>` : ''}</div>
@@ -2670,6 +2701,17 @@ document.getElementById('repostaje-form').addEventListener('submit', async (e) =
             cantidad_real: a.cantidad_real
         }))
     };
+    const sameDayExisting = (currentData.repostajes || []).filter(r =>
+        String(r.vehiculo_id) === String(payload.vehiculo_id) &&
+        String(r.fecha || '').slice(0, 10) === String(payload.fecha || '').slice(0, 10) &&
+        String(r.id) !== String(payload.id || '0')
+    );
+    if (sameDayExisting.length > 0) {
+        const ref = sameDayExisting[0];
+        const msg = `⚠️ Advertencia: ya existe ${sameDayExisting.length === 1 ? 'otro repostaje' : sameDayExisting.length + ' repostajes'} para este vehículo en la fecha ${fmtDate(payload.fecha)} (${fmtNum(ref.litros, 2)} L · ${fmtNum(ref.importe_total, 2)} € · ${fmtNum(ref.km_odometro, 0)} km).\n\n¿Confirmas que este nuevo registro es correcto y no un duplicado?`;
+        if (!confirm(msg)) return;
+    }
+
     const res = await apiCall('save_repostaje', payload);
     if (res.success) {
         closeRepostajeModal();
@@ -2687,6 +2729,278 @@ async function deleteRepostaje(id) {
     if (!confirm('¿Dar de baja este repostaje? (Se marcará como inactivo sin destruir el registro en la base de datos)')) return;
     const res = await apiCall('deactivate_repostaje', { id });
     if (res.success) await loadDashboard();
+}
+
+const DUP_VERIFIED_STORAGE_KEY = 'veh_dup_repostajes_verified_v1';
+
+function getVerifiedDuplicateMap() {
+    try {
+        const raw = localStorage.getItem(DUP_VERIFIED_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function saveVerifiedDuplicateMap(map) {
+    try {
+        localStorage.setItem(DUP_VERIFIED_STORAGE_KEY, JSON.stringify(map));
+    } catch (e) {}
+}
+
+function getDuplicateRepostajeGroups(includeVerified = false) {
+    const groupsMap = {};
+    (currentData.repostajes || []).forEach(r => {
+        const fechaKey = String(r.fecha || '').slice(0, 10);
+        if (!fechaKey || !r.vehiculo_id) return;
+        const key = `${r.vehiculo_id}|${fechaKey}`;
+        if (!groupsMap[key]) {
+            groupsMap[key] = {
+                key,
+                vehiculo_id: r.vehiculo_id,
+                vehiculo_nombre: r.vehiculo_nombre || 'Vehículo',
+                vehiculo_matricula: r.vehiculo_matricula || '',
+                fecha: fechaKey,
+                items: []
+            };
+        }
+        groupsMap[key].items.push(r);
+    });
+
+    const verifiedMap = getVerifiedDuplicateMap();
+    const unverified = [];
+    const verified = [];
+
+    Object.values(groupsMap).forEach(g => {
+        if (g.items.length < 2) return;
+        g.items.sort((a, b) => (Number(b.km_odometro) - Number(a.km_odometro)) || (Number(b.id) - Number(a.id)));
+        g.idsSignature = g.items.map(i => i.id).sort((a, b) => a - b).join(',');
+        if (verifiedMap[g.key] === g.idsSignature) {
+            verified.push(g);
+        } else {
+            unverified.push(g);
+        }
+    });
+
+    unverified.sort((a, b) => b.fecha.localeCompare(a.fecha));
+    verified.sort((a, b) => b.fecha.localeCompare(a.fecha));
+    return {
+        unverified,
+        verified,
+        all: includeVerified ? unverified.concat(verified) : unverified
+    };
+}
+
+let activeDuplicateFilterKey = null;
+let showingVerifiedDuplicates = false;
+
+function updateDuplicateRepostajesAlert() {
+    const el = document.getElementById('duplicate-repostajes-alert');
+    if (!el) return;
+    const info = getDuplicateRepostajeGroups();
+    if (info.unverified.length === 0 && info.verified.length === 0) {
+        el.style.display = 'none';
+        el.innerHTML = '';
+        return;
+    }
+
+    if (info.unverified.length === 0 && info.verified.length > 0) {
+        el.style.display = 'flex';
+        el.style.background = '#f8fafc';
+        el.style.borderColor = '#cbd5e1';
+        el.style.color = '#475569';
+        el.style.justifyContent = 'space-between';
+        el.style.alignItems = 'center';
+        el.style.flexWrap = 'wrap';
+        el.style.gap = '0.6rem';
+        el.innerHTML = `
+            <div style="font-size:0.82rem;">
+                <i class="fa-solid fa-circle-check" style="color:#16a34a;"></i>
+                Hay <strong>${info.verified.length}</strong> coincidencia(s) de misma fecha y vehículo marcadas como correctas.
+            </div>
+            <button type="button" class="btn btn-outline" style="padding:0.35rem 0.7rem; font-size:0.78rem;" onclick="openDuplicateRepostajesModal(null, true)">
+                <i class="fa-solid fa-magnifying-glass"></i> Revisar verificados
+            </button>
+        `;
+        return;
+    }
+
+    const totalAffectedRows = info.unverified.reduce((acc, g) => acc + g.items.length, 0);
+    const previewNames = info.unverified.slice(0, 3).map(g => `${escapeHtml(g.vehiculo_nombre)} (${fmtDate(g.fecha)})`).join(', ');
+    const moreText = info.unverified.length > 3 ? ` y ${info.unverified.length - 3} más` : '';
+
+    el.style.display = 'flex';
+    el.style.background = '#fef3c7';
+    el.style.borderColor = '#f59e0b';
+    el.style.color = '#92400e';
+    el.style.justifyContent = 'space-between';
+    el.style.alignItems = 'center';
+    el.style.flexWrap = 'wrap';
+    el.style.gap = '0.75rem';
+    el.innerHTML = `
+        <div style="font-size:0.85rem; line-height:1.4;">
+            <strong><i class="fa-solid fa-triangle-exclamation"></i> Posibles repostajes duplicados detectados:</strong>
+            hay <strong>${info.unverified.length}</strong> fecha(s) con 2 o más registros para el mismo vehículo (${totalAffectedRows} registros):
+            <span>${previewNames}${moreText}</span>.
+            <div style="font-size:0.78rem; margin-top:0.15rem;">Esto puede distorsionar los kilómetros parciales y la media de €/km si alguno es un registro huérfano o duplicado.</div>
+        </div>
+        <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" style="padding:0.42rem 0.85rem; font-size:0.82rem; background:#d97706; border-color:#d97706;" onclick="openDuplicateRepostajesModal()">
+                <i class="fa-solid fa-code-compare"></i> Revisar y decidir
+            </button>
+        </div>
+    `;
+}
+
+function openDuplicateRepostajesModal(filterKey = null, includeVerified = false) {
+    activeDuplicateFilterKey = filterKey || null;
+    showingVerifiedDuplicates = !!includeVerified;
+    renderDuplicateRepostajesModal();
+    document.getElementById('duplicate-repostajes-modal').classList.add('active');
+}
+
+function closeDuplicateRepostajesModal() {
+    document.getElementById('duplicate-repostajes-modal').classList.remove('active');
+    activeDuplicateFilterKey = null;
+}
+
+function renderDuplicateRepostajesModal() {
+    const body = document.getElementById('duplicate-repostajes-body');
+    const info = getDuplicateRepostajeGroups(showingVerifiedDuplicates);
+    let groups = info.all;
+    if (activeDuplicateFilterKey) {
+        const filtered = groups.filter(g => g.key === activeDuplicateFilterKey);
+        if (filtered.length > 0) groups = filtered;
+    }
+
+    if (groups.length === 0) {
+        body.innerHTML = `<div style="text-align:center; padding:1.25rem; color:var(--muted);">No quedan repostajes duplicados pendientes de revisar.</div>`;
+        const btnSel = document.getElementById('btn-deactivate-selected-dups');
+        if (btnSel) btnSel.style.display = 'none';
+        return;
+    }
+
+    const btnSel = document.getElementById('btn-deactivate-selected-dups');
+    if (btnSel) btnSel.style.display = '';
+
+    const verifiedMap = getVerifiedDuplicateMap();
+
+    body.innerHTML = groups.map(g => {
+        const isVerified = verifiedMap[g.key] === g.idsSignature;
+        const rowsHtml = g.items.map(r => {
+            const fotosBtns = [
+                r.foto_ticket_path ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.45rem; font-size:0.72rem;" onclick="openPhotoLightbox('${escapeHtml(r.foto_ticket_path)}', 'Factura / Ticket (${escapeHtml(r.fecha)})')"><i class="fa-solid fa-receipt"></i> Ticket</button>` : '',
+                r.foto_surtidor_path ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.45rem; font-size:0.72rem;" onclick="openPhotoLightbox('${escapeHtml(r.foto_surtidor_path)}', 'Surtidor (${escapeHtml(r.fecha)})')"><i class="fa-solid fa-gas-pump"></i> Surtidor</button>` : '',
+                r.foto_odometro_path ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.45rem; font-size:0.72rem;" onclick="openPhotoLightbox('${escapeHtml(r.foto_odometro_path)}', 'Odómetro (${escapeHtml(r.fecha)})')"><i class="fa-solid fa-gauge-high"></i> Odómetro</button>` : ''
+            ].filter(Boolean).join(' ');
+
+            return `
+                <div style="border:1px solid var(--border); border-radius:8px; padding:0.65rem 0.8rem; background:#fff; display:flex; flex-direction:column; gap:0.4rem;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                        <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-weight:700; font-size:0.86rem;">
+                            <input type="checkbox" class="dup-select-cb" value="${r.id}">
+                            <span>Registro #${r.id}</span>
+                            <span class="badge badge-teal">${fmtNum(r.km_odometro, 0)} km</span>
+                            <span style="font-weight:600; color:var(--muted); font-size:0.78rem;">(${r.dif_km > 0 ? '+' + fmtNum(r.dif_km, 0) + ' km' : 'sin dif. km'})</span>
+                        </label>
+                        <div style="display:flex; gap:0.4rem; align-items:center;">
+                            ${fotosBtns}
+                            <button type="button" class="btn btn-danger" style="padding:0.28rem 0.65rem; font-size:0.76rem;" onclick="deactivateDuplicateIds([${r.id}])">
+                                <i class="fa-solid fa-ban"></i> Desactivar este
+                            </button>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:0.4rem; font-size:0.8rem; color:#334155;">
+                        <div><strong>Litros:</strong> ${fmtNum(r.litros, 2)} L</div>
+                        <div><strong>Precio:</strong> ${fmtNum(r.precio_litro, 3)} €/L</div>
+                        <div><strong>Importe:</strong> ${fmtNum(r.importe_total, 2)} €</div>
+                        <div><strong>Coste/Km:</strong> ${r.euros_por_km !== null ? fmtNum(r.euros_por_km, 4) + ' €' : '-'}</div>
+                    </div>
+                    ${(r.estacion_servicio || r.notas) ? `<div style="font-size:0.76rem; color:var(--muted);">
+                        ${r.estacion_servicio ? `<span><strong>Estación:</strong> ${escapeHtml(r.estacion_servicio)}</span> ` : ''}
+                        ${r.notas ? `<span><strong>Notas:</strong> ${escapeHtml(r.notas)}</span>` : ''}
+                    </div>` : ''}
+                </div>
+            `;
+        }).join('');
+
+        return `
+            <div style="border:1px solid #fcd34d; background:#fffbeb; border-radius:10px; padding:0.8rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.65rem;">
+                    <div style="font-weight:800; color:#92400e; font-size:0.92rem;">
+                        <i class="fa-solid fa-car"></i> ${escapeHtml(g.vehiculo_nombre)} ${g.vehiculo_matricula ? `(${escapeHtml(g.vehiculo_matricula)})` : ''} · ${fmtDate(g.fecha)}
+                        <span class="badge" style="background:#fde68a; color:#92400e; margin-left:0.35rem;">${g.items.length} registros</span>
+                    </div>
+                    ${isVerified
+                        ? `<button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem; font-size:0.76rem;" onclick="unmarkDuplicateGroupVerified('${escapeHtml(g.key)}')"><i class="fa-solid fa-rotate-left"></i> Volver a marcar como pendiente</button>`
+                        : `<button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem; font-size:0.76rem; background:#fff;" onclick="markDuplicateGroupVerified('${escapeHtml(g.key)}', '${escapeHtml(g.idsSignature)}')"><i class="fa-solid fa-check"></i> Son correctos (mantener todos)</button>`
+                    }
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.5rem;">
+                    ${rowsHtml}
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+async function deactivateDuplicateIds(ids) {
+    const cleanIds = (ids || []).map(Number).filter(n => n > 0);
+    if (cleanIds.length === 0) return;
+    const msg = cleanIds.length === 1
+        ? `¿Desactivar el repostaje #${cleanIds[0]}? (Se marcará como inactivo sin borrarlo de la base de datos)`
+        : `¿Desactivar los ${cleanIds.length} repostajes seleccionados? (Se marcarán como inactivos sin borrarlos de la base de datos)`;
+    if (!confirm(msg)) return;
+
+    for (const id of cleanIds) {
+        const res = await apiCall('deactivate_repostaje', { id });
+        if (!res.success) {
+            alert(res.error || `Error al desactivar el registro #${id}`);
+            break;
+        }
+    }
+
+    await loadDashboard();
+    const remaining = getDuplicateRepostajeGroups(showingVerifiedDuplicates).all;
+    if (remaining.length === 0) {
+        closeDuplicateRepostajesModal();
+    } else {
+        renderDuplicateRepostajesModal();
+    }
+}
+
+async function deactivateSelectedDuplicates() {
+    const checked = Array.from(document.querySelectorAll('#duplicate-repostajes-body .dup-select-cb:checked'))
+        .map(cb => Number(cb.value))
+        .filter(n => n > 0);
+    if (checked.length === 0) {
+        alert('Marca al menos un registro para desactivar o usa el botón "Desactivar este" en el registro concreto.');
+        return;
+    }
+    await deactivateDuplicateIds(checked);
+}
+
+function markDuplicateGroupVerified(groupKey, idsSignature) {
+    const map = getVerifiedDuplicateMap();
+    map[groupKey] = idsSignature;
+    saveVerifiedDuplicateMap(map);
+    updateDuplicateRepostajesAlert();
+    renderTable();
+    const remaining = getDuplicateRepostajeGroups(showingVerifiedDuplicates).all;
+    if (remaining.length === 0) {
+        closeDuplicateRepostajesModal();
+    } else {
+        renderDuplicateRepostajesModal();
+    }
+}
+
+function unmarkDuplicateGroupVerified(groupKey) {
+    const map = getVerifiedDuplicateMap();
+    delete map[groupKey];
+    saveVerifiedDuplicateMap(map);
+    updateDuplicateRepostajesAlert();
+    renderTable();
+    renderDuplicateRepostajesModal();
 }
 
 // GESTIÓN DE FOTOS Y ESCANEO OCR INTELIGENTE (FACTURA/TICKET, SURTIDOR, ODÓMETRO)

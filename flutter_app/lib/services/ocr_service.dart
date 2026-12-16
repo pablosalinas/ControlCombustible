@@ -118,6 +118,7 @@ class OcrService {
 
       // 2. Detectar Importe Total por palabras clave (ignorando preautorizaciones, diferencias, base imponible y total sin IVA)
       double? hintImporte;
+      final amtReg = RegExp(r'(\d{1,4}[,\.]\d{2})');
       final numReg = RegExp(r'(\d{1,4}[,\.]\d{1,3})');
       final totalKeyRe = RegExp(
         r'\b(IMPORTE\s*SUMINISTRADO|TOTAL\s*EUROS|TOTAL\s*FACTURA|TOTAL\s*A?\s*PAGAR|IMPORTE\s*TOTAL|TOTAL\s*COBRADO|IMPORTE\s*PAGADO|IMPORTE\s*CONFIRMADO|TOTAL\s*TICKET|TOTAL)\b|^IMPORTE\b',
@@ -133,9 +134,9 @@ class OcrService {
         final l = allLines[i];
         if (excludeAmtRe.hasMatch(l)) continue;
         if (totalKeyRe.hasMatch(l)) {
-          var ms = numReg.allMatches(l).toList();
+          var ms = amtReg.allMatches(l).toList();
           if (ms.isEmpty && i + 1 < allLines.length && !excludeAmtRe.hasMatch(allLines[i + 1])) {
-            ms = numReg.allMatches(allLines[i + 1]).toList();
+            ms = amtReg.allMatches(allLines[i + 1]).toList();
           }
           if (ms.isNotEmpty) {
             final v = double.tryParse((ms.last.group(1) ?? '').replaceAll(',', '.'));
@@ -150,7 +151,7 @@ class OcrService {
         for (final l in allLines) {
           if (excludeAmtRe.hasMatch(l)) continue;
           if (payKeyRe.hasMatch(l)) {
-            final ms = numReg.allMatches(l).toList();
+            final ms = amtReg.allMatches(l).toList();
             if (ms.isNotEmpty) {
               final v = double.tryParse((ms.last.group(1) ?? '').replaceAll(',', '.'));
               if (v != null && v > 0 && v < 1000) {
@@ -164,7 +165,7 @@ class OcrService {
 
       // 3. Extraer números decimales (y enteros de cantidad si no son metadatos), filtrando líneas fiscales/ruido
       final ignoredRe = RegExp(
-        r'\b(BASE\s*IMPONIBLE|TOTAL\s*SIN\s*IVA|SIN\s*IVA|CUOTA\s*IVA|IVA\s*\d|ESTATALES|AUTONOMIC|IMPUESTO|EUX1000|TURNO|TELF|N\.?I\.?F|C\.?I\.?F|KM\.?\s*\d|PREAUTORIZ|PREDETERM|DIFERENCIA|OPERACI[ÓO]N|CONCESI[ÓO]N|TERMINAL|NUM\.?\s*TICKET|NUM\.?\s*AUT|DOCUMENTO|HORA|COMERCIO|PEDIDO|ENTREGADO|CAMBIO)\b',
+        r'\b(BASE|IMPONIBLE|TOTAL\s*SIN\s*IVA|SIN\s*IVA|IVA\s*\d|CUOTA|ESTATALES|AUTONOMIC|IMPUESTO|EUX1000|TURNO|TELF|TELEFONO|N\.?I\.?F|C\.?I\.?F|KM\.?\s*\d|REGISTRO|TOMO|FOLIO|HOJA|PREAUTORIZ|PREDETERM|DIFERENCIA|OPERACI[ÓO]N|CONCESI[ÓO]N|TERMINAL|NUM\.?\s*TICKET|NUM\.?\s*AUT|DOCUMENTO|HORA|COMERCIO|PEDIDO|ENTREGADO|CAMBIO)\b',
         caseSensitive: false,
       );
       final hardIgnoreRe = RegExp(r'\b(PREAUTORIZ|PREDETERM|DIFERENCIA|N\.?I\.?F|C\.?I\.?F|SIN\s*IVA)\b', caseSensitive: false);
@@ -181,11 +182,6 @@ class OcrService {
               list.add(val);
               if (val >= 0.75 && val <= 3.00) {
                 priceCandidates.add(val);
-              }
-              if (val >= 75 && val <= 300) {
-                final p = double.parse((val / 100).toStringAsFixed(4));
-                list.add(p);
-                priceCandidates.add(p);
               }
             }
           }
@@ -242,6 +238,11 @@ class OcrService {
                 if ((imp - 100.0).abs() < 0.01 && (hintImporte == null || (hintImporte - 100.0).abs() >= 0.05)) {
                   score -= 45;
                 }
+                // Priorizar precios de 3 decimales (formato habitual €/L en España)
+                if (((p * 1000).roundToDouble() / 1000.0 - p).abs() < 0.0001 &&
+                    ((p * 100).roundToDouble() / 100.0 - p).abs() > 0.0005) {
+                  score += 10;
+                }
                 if (score > bestScore) {
                   bestScore = score;
                   precioLitro = p;
@@ -260,10 +261,10 @@ class OcrService {
       double? cuotaIva;
       for (final l in allLines) {
         if (RegExp(r'\b(TOTAL\s*SIN\s*IVA|BASE\s*IMPONIBLE)\b', caseSensitive: false).hasMatch(l)) {
-          final ms = numReg.allMatches(l).toList();
+          final ms = amtReg.allMatches(l).toList();
           if (ms.isNotEmpty) baseSinIva = double.tryParse((ms.last.group(1) ?? '').replaceAll(',', '.'));
         } else if (RegExp(r'\b(IVA|CUOTA)\b', caseSensitive: false).hasMatch(l) && !RegExp(r'SIN\s*IVA', caseSensitive: false).hasMatch(l)) {
-          final ms = numReg.allMatches(l).toList();
+          final ms = amtReg.allMatches(l).toList();
           if (ms.isNotEmpty) cuotaIva = double.tryParse((ms.last.group(1) ?? '').replaceAll(',', '.'));
         }
       }
@@ -283,31 +284,14 @@ class OcrService {
         }
         findBestTriplet(allCands, priceCandidates);
 
-        if (importeTotal == null) {
-          final prices = priceCandidates.where((d) => d >= 0.75 && d <= 3.00).toList();
-          final litCands = filteredCands.where((d) => d >= 2.0 && d <= 200.0).toList();
-          if (prices.isNotEmpty && litCands.isNotEmpty && hintImporte == null) {
-            precioLitro = prices.first;
-            litros = litCands.firstWhere((l) => l != precioLitro, orElse: () => litCands.first);
-            importeTotal = double.parse((litros! * precioLitro!).toStringAsFixed(2));
+        if (importeTotal == null && hintImporte != null) {
+          final allPrices = priceCandidates.where((d) => d >= 0.75 && d <= 3.00).toList();
+          if (allPrices.isNotEmpty) {
+            precioLitro = allPrices.first;
+            importeTotal = hintImporte;
+            litros = double.parse((importeTotal! / precioLitro!).toStringAsFixed(2));
           } else {
-            final allPrices = priceCandidates.where((d) => d >= 0.75 && d <= 3.00).toList();
-            final larger = allCands.where((d) => d > 3.0 && d <= 500.0).toList()..sort((a, b) => b.compareTo(a));
-            if (allPrices.isNotEmpty) {
-              precioLitro = allPrices.first;
-              if (hintImporte != null) {
-                importeTotal = hintImporte;
-                litros = double.parse((importeTotal! / precioLitro!).toStringAsFixed(2));
-              } else if (larger.length >= 2) {
-                importeTotal = larger[0];
-                litros = larger[1];
-              } else if (larger.length == 1 && precioLitro! > 0) {
-                importeTotal = larger[0];
-                litros = double.parse((importeTotal! / precioLitro!).toStringAsFixed(2));
-              }
-            } else if (hintImporte != null) {
-              importeTotal = hintImporte;
-            }
+            importeTotal = hintImporte;
           }
         }
       }
