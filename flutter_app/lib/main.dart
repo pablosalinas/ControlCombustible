@@ -40,7 +40,10 @@ Widget buildFloatingDialogTitle(BuildContext ctx, String title) {
 int compareAppVersions(String latest, String current) {
   List<int> parse(String v) {
     final clean = v.trim().replaceFirst(RegExp(r'^[vV]'), '');
-    return clean.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+    return clean.split('.').map((p) {
+      final digits = RegExp(r'^\d+').stringMatch(p) ?? '0';
+      return int.tryParse(digits) ?? 0;
+    }).toList();
   }
 
   final a = parse(latest);
@@ -56,7 +59,13 @@ int compareAppVersions(String latest, String current) {
 
 Future<Map<String, dynamic>?> fetchReleaseChangelogSummary(String currentVersion) async {
   final uri = Uri.parse('https://api.github.com/repos/pablosalinas/ControlCombustible/releases?per_page=10');
-  final resp = await http.get(uri, headers: {'Accept': 'application/vnd.github+json'}).timeout(const Duration(seconds: 6));
+  final resp = await http.get(
+    uri,
+    headers: {
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'ControlCombustibleApp/$currentVersion',
+    },
+  ).timeout(const Duration(seconds: 6));
   if (resp.statusCode != 200) return null;
   final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
   if (decoded is! List || decoded.isEmpty) return null;
@@ -106,6 +115,93 @@ Future<Map<String, dynamic>?> fetchReleaseChangelogSummary(String currentVersion
     'hasUpdate': hasUpdate,
     'notes': notesList.join('\n\n'),
   };
+}
+
+class AppUpdateBanner extends StatelessWidget {
+  final String latestVersion;
+  final String apkUrl;
+  final String releaseNotes;
+  final VoidCallback? onDismiss;
+
+  const AppUpdateBanner({
+    super.key,
+    required this.latestVersion,
+    required this.apkUrl,
+    required this.releaseNotes,
+    this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.amber.shade400),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.system_update, color: Colors.amber.shade900, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Nueva versión disponible: $latestVersion (instalada: $kAppVersion)',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
+                ),
+              ),
+              if (onDismiss != null)
+                IconButton(
+                  tooltip: 'Ocultar aviso',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  icon: Icon(Icons.close, size: 18, color: Colors.amber.shade900),
+                  onPressed: onDismiss,
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (releaseNotes.isNotEmpty) ...[
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 150),
+              padding: const EdgeInsets.all(8),
+              margin: const EdgeInsets.only(bottom: 8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.amber.shade200),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  releaseNotes,
+                  style: const TextStyle(fontSize: 12, height: 1.35, color: Colors.black87),
+                ),
+              ),
+            ),
+          ],
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
+              onPressed: () => launchUrl(
+                Uri.parse(apkUrl),
+                mode: LaunchMode.externalApplication,
+              ),
+              icon: const Icon(Icons.download, size: 18),
+              label: Text('Actualizar a $latestVersion'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 void main() {
@@ -484,64 +580,10 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 20),
                   if (_latestVersion != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      margin: const EdgeInsets.only(bottom: 14),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.shade50,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.amber.shade400),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(Icons.system_update, color: Colors.amber.shade900, size: 20),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Nueva versión disponible: $_latestVersion (instalada: $kAppVersion)',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          if (_latestReleaseNotes.isNotEmpty) ...[
-                            Container(
-                              width: double.infinity,
-                              constraints: const BoxConstraints(maxHeight: 150),
-                              padding: const EdgeInsets.all(8),
-                              margin: const EdgeInsets.only(bottom: 8),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.amber.shade200),
-                              ),
-                              child: SingleChildScrollView(
-                                child: Text(
-                                  _latestReleaseNotes,
-                                  style: const TextStyle(fontSize: 12, height: 1.35, color: Colors.black87),
-                                ),
-                              ),
-                            ),
-                          ],
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
-                              onPressed: () => launchUrl(
-                                Uri.parse(_latestApkUrl),
-                                mode: LaunchMode.externalApplication,
-                              ),
-                              icon: const Icon(Icons.download, size: 18),
-                              label: Text('Actualizar a $_latestVersion'),
-                            ),
-                          ),
-                        ],
-                      ),
+                    AppUpdateBanner(
+                      latestVersion: _latestVersion!,
+                      apkUrl: _latestApkUrl,
+                      releaseNotes: _latestReleaseNotes,
                     ),
                   if (_error != null)
                     Container(
@@ -668,7 +710,7 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingObserver {
   String _selectedScope = 'all'; // 'all', 'user:<id>', 'park:<id>'
   int _selectedVehiculoId = 0; // 0 = Todos (Resultado conjunto)
   List<Vehiculo> _vehiculos = [];
@@ -692,15 +734,141 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _fechaHasta = '';
   String _filterRemolque = 'todos'; // 'todos', 'sin_remolque', 'solo_remolque'
   int _mejorasNuevas = 0;
+  String? _latestVersion;
+  String _latestApkUrl = kApkDownloadUrl;
+  String _latestReleaseNotes = '';
+  bool _updateBannerDismissed = false;
+  String? _autoPromptedVersion;
+  DateTime? _lastUpdateCheckAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadData();
+    _checkLatestAppVersion(showDialogIfNew: true);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final last = _lastUpdateCheckAt;
+      if (last == null || DateTime.now().difference(last) >= const Duration(minutes: 5)) {
+        _checkLatestAppVersion(showDialogIfNew: true);
+      }
+    }
+  }
+
+  Future<void> _checkLatestAppVersion({bool showDialogIfNew = false}) async {
+    _lastUpdateCheckAt = DateTime.now();
+    try {
+      final info = await fetchReleaseChangelogSummary(kAppVersion);
+      if (!mounted || info == null) return;
+      final hasUpdate = info['hasUpdate'] == true;
+      final tag = (info['latestTag'] ?? '').toString().trim();
+      final dlUrl = (info['apkUrl'] ?? kApkDownloadUrl).toString();
+      final notes = (info['notes'] ?? '').toString();
+
+      if (hasUpdate && tag.isNotEmpty) {
+        final isNewTag = _latestVersion != tag;
+        setState(() {
+          _latestVersion = tag;
+          _latestApkUrl = dlUrl;
+          _latestReleaseNotes = notes;
+          if (isNewTag) _updateBannerDismissed = false;
+        });
+        if (showDialogIfNew && _autoPromptedVersion != tag) {
+          _autoPromptedVersion = tag;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _showAutoUpdateDialog(tag, dlUrl, notes);
+            }
+          });
+        }
+      } else if (_latestVersion != null) {
+        setState(() {
+          _latestVersion = null;
+          _latestReleaseNotes = '';
+        });
+      }
+    } catch (_) {
+      // Silencioso si no hay red o hay límite de API
+    }
+  }
+
+  void _showAutoUpdateDialog(String latestTag, String dlUrl, String releaseNotes) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset('assets/logo_v2.png', width: 32, height: 32),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(child: Text('Nueva versión disponible')),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Hay una nueva versión disponible ($latestTag). Tu versión instalada es $kAppVersion.',
+              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+            ),
+            if (releaseNotes.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'Novedades:',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF0F766E)),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 165),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: SingleChildScrollView(
+                  child: Text(releaseNotes, style: const TextStyle(fontSize: 12, height: 1.35, color: Colors.black87)),
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Más tarde'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
+            onPressed: () {
+              Navigator.pop(ctx);
+              launchUrl(Uri.parse(dlUrl), mode: LaunchMode.externalApplication);
+            },
+            icon: const Icon(Icons.download),
+            label: Text('Actualizar a $latestTag'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadData() async {
     setState(() => _loading = true);
+    unawaited(_checkLatestAppVersion(showDialogIfNew: false));
     try {
       int filterUsuarioId = 0;
       int filterParqueId = 0;
@@ -1699,6 +1867,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: ListView(
                     padding: const EdgeInsets.all(12),
                 children: [
+                  if (_latestVersion != null && !_updateBannerDismissed)
+                    AppUpdateBanner(
+                      latestVersion: _latestVersion!,
+                      apkUrl: _latestApkUrl,
+                      releaseNotes: _latestReleaseNotes,
+                      onDismiss: () => setState(() => _updateBannerDismissed = true),
+                    ),
                   // Selector de ámbito (Usuario / Parque Móvil / Todos)
                   Card(
                     child: Padding(
